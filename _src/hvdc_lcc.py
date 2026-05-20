@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import tkinter as tk
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from tkinter import ttk
 
 import matplotlib
@@ -19,6 +19,7 @@ class Params:
     v_min: float = 0.00
     v_max: float = 1.10
 
+    # Rectifier (red)
     vac_rec: float = 1.00
     tap_rec: float = 1.00
     alpha_deg: float = 15.0
@@ -28,6 +29,7 @@ class Params:
     vdrop_rec: float = 0.34
     vlow_rec: float = 0.14
 
+    # Inverter (blue)
     vac_inv: float = 1.00
     tap_inv: float = 1.00
     gamma_deg: float = 18.0
@@ -66,13 +68,12 @@ def inverter_polyline(p: Params) -> np.ndarray:
 
     y_upper_start = vd0(p.vac_inv, p.tap_inv) * math.cos(math.radians(p.gamma_deg))
     y_mid = max(p.vlow_inv + 0.10, y_upper_start - p.vrise_inv)
-    y_low = max(p.v_min + 0.02, p.vlow_inv)
     y_upper_at_mid = y_mid + p.vrise_inv
     y_upper_end = y_upper_at_mid - p.slope_inv_upper * (p.i_max - x_mid)
 
     return np.array([
         [x_low, p.v_min + 0.02],
-        [x_low, y_low],
+        [x_low, max(p.v_min + 0.02, p.vlow_inv)],
         [x_mid, y_mid],
         [x_mid, y_upper_at_mid],
         [p.i_max, y_upper_end],
@@ -90,12 +91,12 @@ def segment_intersection(a1, a2, b1, b2):
     x3, y3 = b1
     x4, y4 = b2
 
-    den = (x1-x2)*(y3-y4) - (y1-y2)*(x3-x4)
+    den = (x1 - x2) * (y3 - y4) - (y1 - y2) * (x3 - x4)
     if abs(den) < 1e-12:
         return None
 
-    px = ((x1*y2 - y1*x2)*(x3-x4) - (x1-x2)*(x3*y4 - y3*x4)) / den
-    py = ((x1*y2 - y1*x2)*(y3-y4) - (y1-y2)*(x3*y4 - y3*x4)) / den
+    px = ((x1 * y2 - y1 * x2) * (x3 - x4) - (x1 - x2) * (x3 * y4 - y3 * x4)) / den
+    py = ((x1 * y2 - y1 * x2) * (y3 - y4) - (y1 - y2) * (x3 * y4 - y3 * x4)) / den
 
     def within(p, q1, q2):
         return (
@@ -129,8 +130,11 @@ class ExplorerApp:
         self.root = root
         self.root.title("HVDC LCC Characteristic Explorer")
         self.root.geometry("1550x930")
+
         self.p = Params()
+        self.p_ref = replace(self.p)
         self.vars = {}
+
         self._build_ui()
         self._update_plot()
 
@@ -138,12 +142,26 @@ class ExplorerApp:
         container = ttk.Frame(self.root, padding=8)
         container.pack(fill="both", expand=True)
 
-        left = ttk.Frame(container, width=420)
+        left = ttk.Frame(container, width=430)
         left.pack(side="left", fill="y")
         right = ttk.Frame(container)
         right.pack(side="right", fill="both", expand=True)
 
         ttk.Label(left, text="HVDC LCC controls", font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 8))
+
+        btn_row = ttk.Frame(left)
+        btn_row.pack(fill="x", pady=(0, 8))
+        ttk.Button(
+            btn_row,
+            text="Save current as reference",
+            command=self._save_reference
+        ).pack(side="left", fill="x", expand=True, padx=(0, 4))
+        ttk.Button(
+            btn_row,
+            text="Reset to reference",
+            command=self._reset_to_reference
+        ).pack(side="left", fill="x", expand=True)
+
         self.status_var = tk.StringVar(value="Ready.")
         ttk.Label(left, textvariable=self.status_var, foreground="#1f4e79", wraplength=400).pack(anchor="w", pady=(0, 8))
 
@@ -194,7 +212,7 @@ class ExplorerApp:
         top.pack(fill="x")
         ttk.Label(
             top,
-            text="Red = rectifier characteristic, blue = inverter characteristic, black dot = intersection.",
+            text="Red = rectifier characteristic, blue = inverter characteristic, black dot = intersection. Transparent curves = saved reference.",
         ).pack(anchor="w", pady=(0, 4))
 
         self.fig = plt.Figure(figsize=(11.5, 8.2), dpi=115)
@@ -214,9 +232,14 @@ class ExplorerApp:
         value_label = ttk.Label(row, text=f"{var.get():.3f}")
         value_label.pack(anchor="e")
         scale = tk.Scale(
-            row, from_=lo, to=hi, resolution=res, orient="horizontal",
-            variable=var, length=350,
-            command=lambda _=None, a=attr, v=var, lbl=value_label: self._on_slider(a, v, lbl)
+            row,
+            from_=lo,
+            to=hi,
+            resolution=res,
+            orient="horizontal",
+            variable=var,
+            length=350,
+            command=lambda _=None, a=attr, v=var, lbl=value_label: self._on_slider(a, v, lbl),
         )
         scale.pack(fill="x")
         self.vars[attr] = (var, value_label)
@@ -240,7 +263,23 @@ class ExplorerApp:
             self.vars[name][0].set(getattr(self.p, name))
             self.vars[name][1].configure(text=f"{getattr(self.p, name):.3f}")
 
+    def _save_reference(self):
+        self.p_ref = replace(self.p)
+        self._update_plot()
+
+    def _reset_to_reference(self):
+        self.p = replace(self.p_ref)
+        for attr, (var, label) in self.vars.items():
+            value = getattr(self.p, attr)
+            var.set(value)
+            label.configure(text=f"{value:.3f}")
+        self._update_plot()
+
     def _update_plot(self):
+        poly_r_ref = rectifier_polyline(self.p_ref)
+        poly_b_ref = inverter_polyline(self.p_ref)
+        inter_ref = find_intersection(poly_r_ref, poly_b_ref)
+
         poly_r = rectifier_polyline(self.p)
         poly_b = inverter_polyline(self.p)
         inter = find_intersection(poly_r, poly_b)
@@ -255,16 +294,31 @@ class ExplorerApp:
         self.ax.set_yticks([])
 
         self.ax.add_patch(FancyArrowPatch(
-            (0.0, self.p.v_min), (self.p.i_max * 1.01, self.p.v_min),
-            arrowstyle='-|>', mutation_scale=18, linewidth=1.8, color='black'
+            (0.0, self.p.v_min),
+            (self.p.i_max * 1.01, self.p.v_min),
+            arrowstyle='-|>',
+            mutation_scale=18,
+            linewidth=1.8,
+            color='black'
         ))
         self.ax.add_patch(FancyArrowPatch(
-            (0.0, self.p.v_min), (0.0, self.p.v_max * 1.01),
-            arrowstyle='-|>', mutation_scale=18, linewidth=1.8, color='black'
+            (0.0, self.p.v_min),
+            (0.0, self.p.v_max * 1.01),
+            arrowstyle='-|>',
+            mutation_scale=18,
+            linewidth=1.8,
+            color='black'
         ))
 
-        self.ax.plot(poly_r[:, 0], poly_r[:, 1], color="red", linewidth=2.0, zorder=3)
-        self.ax.plot(poly_b[:, 0], poly_b[:, 1], color="blue", linewidth=2.0, zorder=3)
+        # Reference curves (transparent)
+        self.ax.plot(poly_r_ref[:, 0], poly_r_ref[:, 1], color="red", linewidth=2.0, alpha=0.25, zorder=2)
+        self.ax.plot(poly_b_ref[:, 0], poly_b_ref[:, 1], color="blue", linewidth=2.0, alpha=0.25, zorder=2)
+        if inter_ref is not None:
+            self.ax.plot(inter_ref[0], inter_ref[1], marker="o", color="black", alpha=0.20, markersize=5, zorder=2)
+
+        # Current curves
+        self.ax.plot(poly_r[:, 0], poly_r[:, 1], color="red", linewidth=2.2, zorder=3)
+        self.ax.plot(poly_b[:, 0], poly_b[:, 1], color="blue", linewidth=2.2, zorder=3)
 
         if inter is not None:
             self.ax.plot(inter[0], inter[1], marker="o", color="black", markersize=6, zorder=5)
@@ -273,7 +327,13 @@ class ExplorerApp:
             self.status_var.set("No intersection found in the visible characteristic segments.")
 
         self.ax.text(-0.06 * self.p.i_max, self.p.v_max * 0.97, "Vdr", fontsize=20)
-        self.ax.text(self.p.i_max * 0.97, self.p.v_min - 0.03 * (self.p.v_max - self.p.v_min), "Id", fontsize=20, ha="right")
+        self.ax.text(
+            self.p.i_max * 0.97,
+            self.p.v_min - 0.03 * (self.p.v_max - self.p.v_min),
+            "Id",
+            fontsize=20,
+            ha="right"
+        )
 
         self.fig.tight_layout()
         self.canvas.draw_idle()
